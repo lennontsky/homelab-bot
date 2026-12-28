@@ -1,120 +1,194 @@
-# homelab-bot
+# 🤖 homelab-bot
 
-[![CI](https://github.com/<your-username>/homelab-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/<your-username>/homelab-bot/actions/workflows/ci.yml)
-![Node.js](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js&logoColor=white)
-![TypeScript](https://img.shields.io/badge/typescript-5.7-3178C6?logo=typescript&logoColor=white)
-![Docker](https://img.shields.io/badge/docker-read--only%20proxy-2496ED?logo=docker&logoColor=white)
+**Português (BR)** | [English](README.en.md)
 
-A lightweight, **read-only**, self-hosted Discord bot built with **Node.js 22**, **TypeScript**, and **discord.js v14** for homelab observability, hysteresis-driven incident alerting, and 100% local receipt processing — designed to run inside a strictly isolated internal Docker network with zero exposed ports.
+![Node.js 22](https://img.shields.io/badge/Node.js-22-339933?logo=node.js&logoColor=white)
+![TypeScript 5.7](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)
+![discord.js 14](https://img.shields.io/badge/discord.js-14-5865F2?logo=discord&logoColor=white)
+![Vitest](https://img.shields.io/badge/Vitest-27%20passing-6E9F18?logo=vitest&logoColor=white)
+![Docker Non-Root](https://img.shields.io/badge/Docker-non--root-2496ED?logo=docker&logoColor=white)
+![Socket Proxy](https://img.shields.io/badge/docker--socket--proxy-read--only%20(POST%3D0)-10B981)
+
+![homelab-bot — Observabilidade Somente Leitura e Automação Local](docs/images/hero-banner.svg)
+
+> **Bot Discord leve e somente leitura para observabilidade de homelab, alertas com histerese e leitura 100% local de comprovantes** — projetado sem portas expostas no host, sem montagem direta de `docker.sock` e com limite rígido de memória.
 
 ---
 
-## Architecture
+## Por que isso existe?
+
+Manter um servidor doméstico com bancos de dados, proxies reversos e serviços self-hosted não deveria exigir expor painéis administrativos na internet, gastar gigabytes de RAM com stacks pesadas de monitoramento nem dar acesso root a um bot via `/var/run/docker.sock`.
+
+O **`homelab-bot`** traz práticas de produção/LiveOps para um homelab Linux single-node:
+
+- **Somente leitura por construção:** inspeciona containers, consome stream NDJSON de eventos e lê logs exclusivamente via `tecnativa/docker-socket-proxy` (`POST: 0`, teto de `32m`) + mounts `:ro` de telemetria do host.
+- **Alertas acionáveis, zero ruído:** uma máquina de estados com histerese (`src/services/alert-state.ts`) filtra oscilações, ignora containers efêmeros de backup/buildx e menciona apenas conforme a criticidade do serviço.
+- **Automação com privacidade total:** lê PDFs e imagens de comprovantes 100% localmente (`unpdf` + `execFile('tesseract', ...)` sem shell), sugere a conta pendente no [`finance-tracker`](https://github.com/lennontsky/finance-tracker) e arquiva tudo no seu próprio volume.
+
+---
+
+## Tour Visual
+
+### Painel de Saúde ao Vivo (`/status`)
+*Um único embed consolidado no Discord reunindo métricas do kernel, temperatura da CPU, arquivos `.ata.state` do `smartd`, saúde dos containers e status do último backup — sem nenhum binário privilegiado dentro do container.*
+
+![Painel /status no Discord e fontes de telemetria somente leitura](docs/images/tour-status.svg)
+
+### Alertas de Incidente, Recuperação e Logs sob Demanda
+*Serviços críticos marcam o operador em *crash loop*, `unhealthy` ou `OOMKilled` com o botão **`Ver ultimos logs`**, que busca stdout/stderr demultiplexados e sem códigos ANSI em resposta efêmera via `docker-socket-proxy` (`POST=0`).*
+
+![Alerta de crash loop, recuperação automática e tail efêmero de logs](docs/images/tour-alerts-logs.svg)
+
+### OCR 100% Local de Comprovantes & Match Interativo
+*Ao enviar um PDF ou imagem em `#financas-pf` ou `#financas-pj`, o bot arquiva o arquivo no volume local, extrai valor/data/recebedor offline, ranqueia contas pendentes e oferece botões nativos de confirmação, edição, lançamento avulso e cancelamento.*
+
+![Pipeline 100% local de OCR de comprovantes e embed interativo no Discord](docs/images/tour-receipt-ocr.svg)
+
+---
+
+## Arquitetura
 
 ```mermaid
 flowchart LR
   Discord["Discord Gateway & Slash Commands"] <--> Bot["homelab-bot (Node 22 · USER node · 256m cap)"]
 
-  subgraph InternalNet["Internal Docker Network (homelab_net)"]
+  subgraph InternalNet["Rede Docker Interna (homelab_net)"]
     Bot --> Proxy["docker-socket-proxy (tecnativa · POST=0 · 32m cap)"]
     Bot --> Finance["Finance Tracker API (http://finance_tracker_app:4343)"]
   end
 
   Proxy --> Sock["/var/run/docker.sock (ro)"]
-  Bot --> HostMetrics["Host Telemetry (ro: /proc · /sys/thermal · smartmontools)"]
-  Bot --> BackupLog["Backup Log Checker (/host/backup-cron.log · ro)"]
-  Bot --> StateVol["Persistent State Volume (/data/state/boot_id)"]
-  Bot --> Heartbeat["Optional External Heartbeat (HEARTBEAT_URL)"]
+  Bot --> HostMetrics["Telemetria do Host (ro: /proc · /sys/thermal · smartmontools)"]
+  Bot --> BackupLog["Checador de Backup (/host/backup-cron.log · ro)"]
+  Bot --> StateVol["Volume de Estado Persistente (/data/state/boot_id)"]
+  Bot --> Heartbeat["Heartbeat Externo Opcional (HEARTBEAT_URL)"]
 ```
 
-- **Zero published ports:** Both `homelab-bot` and `docker-socket-proxy` communicate solely over the internal `homelab_net` bridge and outbound HTTPS/WSS.
-- **No direct Docker socket mount in the app container:** All container inspection, event streaming (NDJSON), and log reads go through `tecnativa/docker-socket-proxy` with `POST: 0`.
-- **Single-node friendly:** Runs with a hard `256m` memory cap on the bot and `32m` on the proxy.
+- **Zero portas publicadas:** `homelab-bot` e `docker-socket-proxy` se comunicam apenas pela rede interna `homelab_net` e conexões de saída HTTPS/WSS.
+- **Pegada controlada:** `mem_limit: 256m` no bot (~`40 MiB` em idle) e `mem_limit: 32m` no proxy.
 
 ---
 
-## Security & Design Highlights
+## Destaques de Segurança e Engenharia
 
-- **Non-root multi-stage container:** Built on `node:22-alpine`, pruned to production dependencies, and executed as **`USER node`** (`Dockerfile`).
-- **Read-only Docker access (`tecnativa/docker-socket-proxy`):** Configured with `CONTAINERS: 1`, `EVENTS: 1`, `INFO: 1`, `PING: 1`, and **`POST: 0`** — preventing mutations, container exec, or privilege escalation even if the bot process were compromised (`docker-compose.yml`).
-- **Shell-free local OCR:** Receipt images are processed locally via `node:child_process` **`execFile('tesseract', ...)`** (no shell interpolation) with strict `timeout` and `maxBuffer` guards; PDFs are parsed in-process with `unpdf` (`src/services/receipt-parser.ts`). No receipt ever leaves the host.
-- **Strict authorization whitelist & fail-fast config:** Every message, slash command, autocomplete, button, select menu, and modal is validated against an exact Guild / Channel / User whitelist (`isAuthorizedContext` / `isAuthorizedAlertsContext`). Environment variables are validated at startup with **Zod** (`src/config.ts`). Supports single-user or dual-user deployments with configurable display labels (`HOMELAB_NAME`, `DISCORD_USER_PRIMARY`, `DISCORD_USER_SECONDARY`).
-- **Alert state machine with hysteresis (`src/services/alert-state.ts`):**
-  - Requires consecutive breaches (default `3`) before firing alerts and consecutive healthy readings (`2`) before announcing recovery.
-  - Handles severity escalation (`ok → warn → crit`), suppresses duplicate noise on steady/downgraded states, and enforces per-key cooldowns on event-driven alerts (e.g., crash loops).
-  - Filters ephemeral backup/buildx containers (`src/services/service-catalog.ts`) and routes mentions strictly by criticality tier (`critical` / `important` / `secondary`).
-- **Reboot & silent-outage detection:**
-  - Persists kernel `boot_id` across container restarts to detect real host reboots vs. routine container redeploys.
-  - Daily backup log parser acts as a **dead-man's switch** detecting missing, stale, warning, or failed backup runs (`src/services/backup-checker.ts`).
-  - External heartbeat client (`src/services/heartbeat.ts`) forces IPv4 with `agent: false` and `Connection: close` plus bounded retry and nested-cause error formatting to catch full host/ISP outages.
-- **Demuxed Docker log reader (`src/services/docker-client.ts`):** Correctly decodes Docker's 8-byte multiplexed stdout/stderr frame headers, strips ANSI escape codes, and falls back gracefully for TTY containers.
+- **Container multi-stage non-root:** imagem `node:22-alpine`, podada para dependências de produção e executada como **`USER node`** (`Dockerfile`).
+- **Acesso Docker somente leitura (`tecnativa/docker-socket-proxy`):** libera apenas `CONTAINERS: 1`, `EVENTS: 1`, `INFO: 1`, `PING: 1` com **`POST: 0`**, bloqueando mutações, `exec` ou escalação de privilégio (`docker-compose.yml`).
+- **OCR local sem shell:** imagens passam por `child_process.execFile('tesseract', ...)` (sem interpolação de shell) com limites de `timeout` e `maxBuffer`; PDFs são extraídos em processo com `unpdf` (`src/services/receipt-parser.ts`).
+- **Whitelist estrita e config fail-fast:** toda mensagem, comando slash, autocomplete, botão, select menu e modal passa por validação exata de Guild / Canal / Usuário (`isAuthorizedContext` / `isAuthorizedAlertsContext`). Variáveis de ambiente são validadas na inicialização com **Zod** (`src/config.ts`), suportando 1 ou 2 usuários (`HOMELAB_NAME`, `DISCORD_USER_PRIMARY`, `DISCORD_USER_SECONDARY` opcional).
+- **Máquina de estados com histerese (`src/services/alert-state.ts`):** exige leituras consecutivas (`3` por padrão) para disparar alertas e `2` leituras saudáveis para notificar recuperação; escala `warn → crit`, silencia rebaixamentos e aplica cooldown por evento (`30m`).
+- **Parser `smartd` indexado por slot (`src/services/host-metrics.ts`):** mapeia `ata-smart-attribute.<slot>.*` pelo campo real `.id` (com fallback por índice quando ausente), remove prefixo `smartd.` e decodifica temperaturas de 48 bits via `% 256` sem truncamento bitwise — zero necessidade de `sudo`.
+- **Detecção de reboot e quedas silenciosas:** persiste o `boot_id` do kernel entre restarts do container; parser diário do log de backup funciona como ***dead-man's switch*** (`src/services/backup-checker.ts`); cliente de heartbeat externo opcional (`src/services/heartbeat.ts`) força IPv4 com `agent: false` e `Connection: close`, retry limitado e log detalhado de `code`/`cause`.
+- **Leitor demultiplexado de logs Docker (`src/services/docker-client.ts`):** decodifica os cabeçalhos binários de 8 bytes (stdout/stderr), remove códigos ANSI e faz fallback limpo para containers com TTY.
 
 ---
 
-## Commands & Automated Workflows
+## Comandos e Fluxos Automatizados
 
-> *Note: Runtime Discord command names, descriptions, and embeds are currently localized in `pt-BR` to match the operator's household channels, while code architecture and documentation are maintained in English.*
+### Observabilidade (`DISCORD_CHANNEL_ALERTS`)
 
-### Observability (`DISCORD_CHANNEL_ALERTS`)
-
-| Trigger | Access | Description |
+| Gatilho | Acesso | Descrição |
 | --- | --- | --- |
-| `/status` | Authorized users | Consolidated embed: uptime, load average, CPU temp, RAM/Swap, `/` & `/mnt/storage` usage, S.M.A.R.T. health, container summary, and latest backup status |
-| `/logs <container> [linhas]` | Authorized users | Read-only tail (`5–80` lines) with live container autocomplete (filters ephemeral containers) |
-| **`📋 Ver últimos logs`** button | Alert embeds | Fetches the last `35` log lines ephemerally directly from any container alert |
-| **Event & polling monitor** | Automatic | Detects container crash loops, `unhealthy`, `OOMKilled`, host reboots (`boot_id`), gateway outages `>= 60s`, resource threshold breaches, and daily backup failures |
+| `/status` | Usuários autorizados | Embed consolidado: uptime, load average, temp CPU, RAM/Swap, uso de `/` e `/mnt/storage`, saúde S.M.A.R.T., containers e último backup |
+| `/logs <container> [linhas]` | Usuários autorizados | Tail somente leitura (`5–80` linhas) com autocomplete ao vivo (filtra containers efêmeros) |
+| Botão **`Ver ultimos logs`** | Embeds de alerta | Busca as últimas `35` linhas em resposta efêmera direto do alerta |
+| **Monitor de eventos & polling** | Automático | Detecta crash loops, `unhealthy`, `OOMKilled`, reboots (`boot_id`), quedas do gateway `>= 60s`, estouro de métricas e falha/atraso de backup |
 
-### Finance Automation (`DISCORD_CHANNEL_PF` / `DISCORD_CHANNEL_PJ`)
+### Automação Financeira (`DISCORD_CHANNEL_PF` / `DISCORD_CHANNEL_PJ`)
 
-| Trigger | Scope Mapping | Description |
+| Gatilho | Escopo | Descrição |
 | --- | --- | --- |
-| **Receipt upload (PDF/image)** | `#pf` → `personal`, `#pj` → `business` | Archives file to `<scope>/<YYYY>/<MM>/`, extracts amount/date/recipient locally, ranks best-matching pending bill/debt, and presents native confirm/edit/ad-hoc/cancel controls |
-| `/gasto` · `/receita` | Channel-scoped | Guided slash command with amount, description, payment method, optional date, and category select menu |
-| **Daily due-bills cron** | `REMINDER_CRON` | Posts upcoming/overdue unpaid bills and debt installments within `REMINDER_DAYS_AHEAD` (silent when nothing is due) |
+| **Upload de comprovante (PDF/imagem)** | `#pf` → `personal`, `#pj` → `business` | Arquiva em `<escopo>/<AAAA>/<MM>/`, extrai valor/data/recebedor localmente, ranqueia contas/dívidas pendentes e exibe controles nativos |
+| `/gasto` · `/receita` | Escopo do canal | Lançamento guiado com valor, descrição, meio de pagamento, data opcional e seleção de categoria |
+| **Lembrete diário de vencimentos** | `REMINDER_CRON` | Notifica contas e parcelas vencendo em `REMINDER_DAYS_AHEAD` ou atrasadas (silencioso quando não há pendências) |
 
 ---
 
-## Running with Docker Compose
+## Stack Técnica
 
-### 1. Discord Setup
+| Camada | Tecnologia |
+| --- | --- |
+| **Runtime & Linguagem** | Node.js `>=22`, TypeScript `5.7` (`strict` + `noUncheckedIndexedAccess`), ESM |
+| **Framework Discord** | `discord.js` v14 (Slash Commands, Autocomplete, Botões, Select Menus, Modais) |
+| **Validação & Agendamento** | Zod `3.24`, `node-cron`, `dotenv` |
+| **Extração / OCR Local** | `unpdf` (PDF em processo), `tesseract-ocr` (idioma `por` via `execFile`) |
+| **Container & Isolamento** | Multi-stage `node:22-alpine` (`USER node`), `tecnativa/docker-socket-proxy` (`POST=0`) |
+| **Testes & CI** | Vitest `3.x`, GitHub Actions (`ubuntu-latest`, `permissions: contents: read`) |
 
-1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and generate a Bot Token.
-2. Under **Bot → Privileged Gateway Intents**, enable **`Message Content Intent`**.
-3. Under **OAuth2 → URL Generator**, select scopes `bot` and `applications.commands` with permissions: `View Channels`, `Send Messages`, `Embed Links`, `Attach Files`, and `Read Message History`.
-4. Invite the bot to your private guild and collect the required IDs.
+---
 
-> **Troubleshooting (`DiscordAPIError[50001]: Missing Access`):** Ensure the invite URL included `applications.commands` and that `DISCORD_CLIENT_ID` and `DISCORD_GUILD_ID` match the target app and server.
+## Estrutura do Projeto
 
-### 2. Deploy
+```text
+homelab-bot/
+├── .github/workflows/ci.yml           # CI de mínimo privilégio (typecheck, build, test)
+├── docs/
+│   ├── homelab-architecture.md        # Arquitetura de referência do homelab single-node
+│   └── images/                        # Visuais vetoriais sanitizados do README
+├── src/
+│   ├── config.ts                      # Schema Zod fail-fast e whitelist de autorização
+│   ├── index.ts                       # Bootstrap do cliente Discord e shutdown limpo
+│   ├── register-commands.ts           # Sincronização manual de slash commands na guild
+│   ├── handlers/
+│   │   ├── observability-commands.ts  # /status, /logs, autocomplete e botão de logs
+│   │   ├── receipt-flow.ts            # Leitura local de comprovantes e fluxo interativo
+│   │   └── slash-commands.ts          # Lançamentos rápidos /gasto e /receita
+│   ├── jobs/
+│   │   ├── due-bills-reminder.ts      # Cron diário de contas em aberto
+│   │   └── observability-monitor.ts   # Stream de eventos, polling, reboot e backup
+│   ├── services/
+│   │   ├── alert-state.ts             # Histerese de alertas e persistência de boot_id
+│   │   ├── backup-checker.ts          # Dead-man's switch do log diário de backup
+│   │   ├── bill-matcher.ts            # Pontuação fuzzy contra contas e dívidas pendentes
+│   │   ├── docker-client.ts           # Cliente HTTP/NDJSON read-only + demux de frames
+│   │   ├── finance-api.ts             # Cliente tipado da API do Finance Tracker
+│   │   ├── heartbeat.ts               # Ping externo IPv4 sem keep-alive com retry
+│   │   ├── host-metrics.ts            # Parser de /proc, /sys, statfs e smartd .ata.state
+│   │   ├── receipt-parser.ts          # Extrator unpdf e Tesseract OCR sem shell
+│   │   ├── receipt-storage.ts         # Arquivamento determinístico e remoção no cancelamento
+│   │   └── service-catalog.ts         # Criticidade e filtro de containers efêmeros
+│   └── utils/format.ts                # Moeda BRL, datas com timezone e normalização
+├── Dockerfile
+├── docker-compose.yml
+└── package.json
+```
+
+---
+
+## Como Rodar (Docker Compose e Desenvolvimento Local)
+
+### 1. Configuração no Discord
+
+1. Crie a aplicação no [Discord Developer Portal](https://discord.com/developers/applications) e gere o Token do Bot.
+2. Em **Bot → Privileged Gateway Intents**, habilite **`Message Content Intent`**.
+3. Em **OAuth2 → URL Generator**, marque `bot` e `applications.commands` com permissões: `View Channels`, `Send Messages`, `Embed Links`, `Attach Files` e `Read Message History`.
+4. Adicione o bot ao servidor privado e colete os IDs necessários.
+
+> **Troubleshooting (`DiscordAPIError[50001]: Missing Access`):** garanta que o convite incluiu o escopo `applications.commands` e que `DISCORD_CLIENT_ID` e `DISCORD_GUILD_ID` batem com a aplicação e servidor corretos.
+
+### 2. Deploy em Produção (Docker Compose)
 
 ```bash
-git clone https://github.com/<your-username>/homelab-bot.git /opt/homelab-bot
+git clone https://github.com/lennontsky/homelab-bot.git /opt/homelab-bot
 cd /opt/homelab-bot
 cp .env.example .env
-# Fill in tokens, IDs, and member UUIDs (leave DISCORD_USER_SECONDARY empty for single-user mode)
+# Preencha tokens, IDs e UUIDs (deixe DISCORD_USER_SECONDARY vazio para modo 1 usuário)
 chmod 600 .env
 
 sudo mkdir -p /mnt/storage/comprovantes
 sudo chown -R 1000:1000 /mnt/storage/comprovantes
 
-# Ensure the external network exists
 docker network create homelab_net || true
-
 docker compose up -d --build
 docker logs -f homelab_bot
 ```
 
-Slash commands are synced automatically to `DISCORD_GUILD_ID` on startup (or manually via `pnpm register`).
-
----
-
-## Local Development & Testing
+### 3. Desenvolvimento Local
 
 ```bash
 cp .env.example .env
-# Configure IDs and point FINANCE_API_URL to your reachable endpoint:
-#   Tailscale example: http://100.64.0.10:4343
-#   LAN example:       http://192.168.1.10:4343
+# Aponte FINANCE_API_URL para o endpoint acessível:
+#   Exemplo Tailscale: http://100.64.0.10:4343
+#   Exemplo LAN:       http://192.168.1.10:4343
 #   RECEIPTS_DIR=./comprovantes
 
 pnpm install --frozen-lockfile
@@ -124,23 +198,70 @@ pnpm test
 pnpm dev
 ```
 
-### Automated Verification (Vitest + GitHub Actions)
-
-CI (`.github/workflows/ci.yml`) runs on every push and PR to `main` with least-privilege permissions (`contents: read`): `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm build`, and `pnpm test`.
-
-| Test Suite | Coverage |
-| --- | --- |
-| `src/config.spec.ts` | Zod env validation, defaults, UUID checks, single/dual-user authorization |
-| `src/services/alert-state.spec.ts` | Hysteresis breaches, severity escalation, recovery hysteresis, event cooldowns |
-| `src/services/backup-checker.spec.ts` | Latest-run isolation, warning/error/stale dead-man's switch evaluation |
-| `src/services/docker-client.spec.ts` | Multiplexed frame demuxing, ANSI stripping, TTY fallback |
-| `src/services/heartbeat.spec.ts` | Error cause formatting, IPv4 retry and failure propagation |
-| `src/services/host-metrics.spec.ts` | `/proc/meminfo`, `uptime`, `loadavg`, `smartd` `.ata.state` parsing, formatters |
-| `src/services/receipt-parser.spec.ts` | BRL currency parsing, future-date clamping, receipt regex extraction, bill matching |
-| `src/jobs/due-bills-reminder.spec.ts` | Due-window filtering and month-boundary rollover |
+Os comandos slash são sincronizados automaticamente em `DISCORD_GUILD_ID` na inicialização (ou manualmente via `pnpm register`).
 
 ---
 
-## Infrastructure Documentation
+## Variáveis de Ambiente
 
-- [`docs/homelab-architecture.md`](./docs/homelab-architecture.md) — Reference single-node homelab architecture covering network segmentation (`homelab_net`, Tailscale `100.64.0.10`, `homelab.example.ts.net`, LAN `192.168.1.10`), read-only observability, criticality tiers, alerting strategy, and operational hardening.
+| Variável | Obrigatória | Padrão | Descrição |
+| --- | :---: | --- | --- |
+| `HOMELAB_NAME` | Não | `homelab` | Nome exibido nos embeds e alertas |
+| `DISCORD_TOKEN` | **Sim** | — | Token do bot no Discord Developer Portal |
+| `DISCORD_CLIENT_ID` | **Sim** | — | Client ID da aplicação para sincronização de comandos |
+| `DISCORD_GUILD_ID` | **Sim** | — | ID do servidor privado autorizado |
+| `DISCORD_CHANNEL_PF` | **Sim** | — | Canal de finanças pessoais (escopo `personal`) |
+| `DISCORD_CHANNEL_PJ` | **Sim** | — | Canal de finanças empresariais (escopo `business`) |
+| `DISCORD_CHANNEL_ALERTS` | Não | *(desativado)* | Canal de observabilidade e alertas |
+| `DISCORD_USER_PRIMARY` | **Sim** | — | ID do usuário primário (mencionado em alertas críticos) |
+| `DISCORD_USER_SECONDARY` | Não | *(nenhum)* | ID opcional do segundo usuário autorizado |
+| `DISCORD_USER_PRIMARY_LABEL` | Não | `Member A` | Rótulo de exibição do membro primário |
+| `DISCORD_USER_SECONDARY_LABEL` | Não | `Member B` | Rótulo de exibição do membro secundário |
+| `FINANCE_MEMBER_PRIMARY` | **Sim** | — | UUID mapeado ao usuário primário no Finance Tracker |
+| `FINANCE_MEMBER_SECONDARY` | Não | *(nenhum)* | UUID opcional mapeado ao segundo usuário |
+| `FINANCE_API_URL` | Não | `http://finance_tracker_app:4343` | URL interna da API do Finance Tracker |
+| `DOCKER_PROXY_URL` | Não | `http://homelab_docker_proxy:2375` | URL do `docker-socket-proxy` somente leitura |
+| `RECEIPTS_DIR` | Não | `/data/comprovantes` | Diretório persistente de comprovantes |
+| `TESSERACT_BIN` | Não | `tesseract` | Caminho do binário Tesseract OCR |
+| `HEARTBEAT_URL` | Não | *(desativado)* | Endpoint opcional de heartbeat externo (ex.: Healthchecks.io) |
+| `HEARTBEAT_INTERVAL_SEC` | Não | `60` | Intervalo do heartbeat (`30–3600s`) |
+| `REMINDER_CRON` / `BACKUP_CHECK_CRON` | Não | `0 8 * * *` / `30 3 * * *` | Agendamentos de lembretes e checagem de backup |
+| `MONITOR_POLL_INTERVAL_SEC` | Não | `60` | Intervalo de polling de host e containers (`15–600s`) |
+
+*(Os limites opcionais `ALERT_RAM_*`, `ALERT_SWAP_*`, `ALERT_DISK_*`, `ALERT_CPU_TEMP_*`, `ALERT_CONSECUTIVE_BREACHES` e `ALERT_COOLDOWN_MINUTES` estão documentados em [`.env.example`](.env.example).)*
+
+---
+
+## Testes e CI
+
+O workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) executa em todo push e PR para `main` com permissões mínimas (`contents: read`): `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm build` e `pnpm test`.
+
+| Suíte de Testes | Cobertura |
+| --- | --- |
+| `src/config.spec.ts` | Validação Zod, defaults, UUIDs e autorização para 1 ou 2 usuários |
+| `src/services/alert-state.spec.ts` | Histerese, escalonamento, recuperação e cooldown de eventos |
+| `src/services/backup-checker.spec.ts` | Isolamento da última execução, warning/error/stale do dead-man's switch |
+| `src/services/docker-client.spec.ts` | Demux de frames multiplexados, remoção de ANSI e fallback TTY |
+| `src/services/heartbeat.spec.ts` | Formatação de `cause`, retry IPv4 e propagação de falha |
+| `src/services/host-metrics.spec.ts` | `/proc/meminfo`, `uptime`, `loadavg`, parser `smartd` `.ata.state` por slot e formatadores |
+| `src/services/receipt-parser.spec.ts` | Parse BRL, clamp de data futura, extração de comprovantes e match de contas |
+| `src/jobs/due-bills-reminder.spec.ts` | Janela de vencimentos e virada de mês |
+
+---
+
+## Documentação de Infraestrutura
+
+- [`docs/homelab-architecture.md`](./docs/homelab-architecture.md) — Arquitetura de referência single-node cobrindo segmentação de rede (`homelab_net`, Tailscale `100.64.0.10`, `homelab.example.ts.net`, LAN `192.168.1.10`), observabilidade somente leitura, tiers de criticidade, estratégia de alertas e hardening operacional.
+
+---
+
+## 🌌 Outros projetos do ecossistema
+
+Este repositório faz parte do meu portfólio **Universo Self-Hosted** — apps locais com engenharia séria por baixo do capô:
+
+| Projeto | O que faz |
+| --- | --- |
+| [**`health-tracker`**](https://github.com/lennontsky/health-tracker) | PWA local-first de saúde, humor, medicamentos, sono, hábitos, plantas e calendário familiar |
+| [**`finance-tracker`**](https://github.com/lennontsky/finance-tracker) | Finanças familiares (PF) e empresariais (PJ), simulador de pagamentos, dívidas e efeitos pixel art opcionais |
+| **`homelab-bot`** *(você está aqui)* | Observabilidade somente leitura, alertas com histerese e automação local de comprovantes via Discord |
+| [**`tab-finder`**](https://github.com/lennontsky/tab-finder) | Ferramenta web local para buscar, baixar e organizar tablaturas de Guitar Pro e trilhas de estudo |
